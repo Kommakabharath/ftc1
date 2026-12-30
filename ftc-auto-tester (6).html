@@ -1,0 +1,270 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>FTC Auto Arena</title><meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+body{margin:0;padding:16px;font:14px system-ui,sans-serif;background:#e4e9f0;color:#263045}
+.n,section,header,dialog{background:#e4e9f0;border:0;border-radius:18px;box-shadow:6px 6px 14px #bac2cf,-6px -6px 14px #fff;padding:14px;margin-bottom:16px}
+button,input,select{font:inherit;color:inherit;background:#e4e9f0;border:0;border-radius:10px;padding:8px 11px;margin:4px 2px;box-shadow:3px 3px 7px #bac2cf,-3px -3px 7px #fff}
+input,select{box-shadow:inset 3px 3px 6px #bac2cf,inset -3px -3px 6px #fff;max-width:100%}button{cursor:pointer;font-weight:600}button:active{box-shadow:inset 3px 3px 6px #bac2cf}
+:focus-visible{outline:2px solid #5b4bd6}header{display:flex;gap:24px;flex-wrap:wrap;align-items:center;justify-content:space-between}
+main{display:grid;grid-template-columns:minmax(260px,340px) 1fr;gap:18px}@media(max-width:760px){main{grid-template-columns:1fr}}
+.bar{display:flex;justify-content:space-between;align-items:center;gap:8px}.al{padding:8px 16px;border-radius:12px;font-weight:700;opacity:.35;color:#fff}.al.on{opacity:1}
+canvas{display:block;width:100%;max-width:640px;margin:10px auto;border-radius:12px}#t{flex:1}
+table{width:100%;border-collapse:collapse;text-align:center}td{padding:6px;border-bottom:1px solid #c5ccd8}
+.score{font-size:54px;font-weight:800;color:#fff;border-radius:16px;text-align:center;padding:6px}img{width:32px;height:32px;border-radius:8px;vertical-align:middle}
+</style></head><body>
+<header><b style="font-size:22px">FTC Auto Arena</b><span id="room">Not in a room</span><span id="net"></span></header>
+<section id="lobby"><button id="create">Create a room</button> or join one:
+<input id="jid" placeholder="8-digit room ID" inputmode="numeric"><input id="jpw" placeholder="Password" inputmode="numeric"><button id="join">Join room</button></section>
+<main id="app" hidden>
+<div><section><h3 id="mine"></h3>
+<input id="name" placeholder="Team name" maxlength="30"><input id="numb" placeholder="Team number" inputmode="numeric" maxlength="5">
+<p>Logo (optional)<br><input type="file" id="logo" accept="image/*"></p><p>CAD, STEP (optional)<br><input type="file" id="cad" accept=".step,.stp"></p>
+<p>Autonomous, Java or BLK<br><input type="file" id="file" accept=".java,.blk"><button id="nocode">No code</button></p>
+<p>Top speed (in/s) <input id="spd" type="number" style="width:65px"> Turn (°/s) <input id="turn" type="number" style="width:65px"></p>
+<button id="rot">Rotate robot</button><p id="msg"></p></section>
+<section><h3 id="otherName"></h3><p id="checks"></p><button id="swap">Fill in the other team here</button></section>
+<section id="hostBox">Alliance <select id="side"><option value="-1">Red</option><option value="1">Blue</option></select><p>Basic autonomous for “No code”<br><input type="file" id="base" accept=".java,.blk"></p></section></div>
+<div><section><div class="bar"><span class="al" id="red" style="background:#d9363e">Red</span><b id="title"></b><span class="al" id="blue" style="background:#2563c9">Blue</span></div>
+<canvas id="c" width="640" height="640"></canvas>
+<div class="bar"><button id="run">Run</button><button id="play">⏸</button><input type="range" id="t" min="0" max="1500" value="0"><span id="clock">0.0 / 30 s</span><button id="full" title="Full screen">⤢</button><button id="save" title="Download report">⤓</button></div></section>
+<section id="result" hidden></section></div></main>
+<dialog id="dlg"><p id="dtext" style="white-space:pre-line"></p><button id="dl">Download file</button><button id="dok">OK</button></dialog>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/peerjs/1.5.4/peerjs.min.js"></script>
+<script>
+const $=i=>document.getElementById(i);
+const num=(s,env)=>{const e=s.replace(/[A-Za-z_]\w*/g,n=>n in env?'('+env[n]+')':'?');
+  return /^[\d\s+\-*\/().]+$/.test(e)?Function('return '+e)():NaN};
+
+function builder(tm){
+  const P={fl:0,fr:0,bl:0,br:0},segs=[],warn=[];
+  const add=(f,s,t,dur,line)=>{if(dur>0&&segs.length<600)segs.push({f,s,t,dur:Math.min(dur,30),line})};
+  return {segs,warn,
+    power(name,v){const n=name.toLowerCase().replace(/asdcmotor|drive|motor|[_.]|this/g,'');
+      const side=/left/.test(n)?'l':/right/.test(n)?'r':/^(lf|lb|lr|fl|bl|l)$/.test(n)?'l':/^(rf|rb|rr|fr|br|r)$/.test(n)?'r':'';
+      const end=/front|^(lf|rf|fl|fr)$/.test(n)?'f':/back|rear|^(lb|rb|bl|br|lr|rr)$/.test(n)?'b':'';
+      if(!side||isNaN(v)){warn.push('Could not read motor power for "'+name+'"');return}
+      for(const e of end?[end]:['f','b'])P[e+side]=Math.max(-1,Math.min(1,v))},
+    wait(ms,line){const{fl,fr,bl,br}=P;
+      add((fl+fr+bl+br)/4*tm.spd,(fl-fr-bl+br)/4*tm.spd*.8,(-fl+fr-bl+br)/4*tm.turn,ms/1000,line)},
+    command(n,v,line){const d=Math.abs(v)/(tm.spd*.5),a=Math.abs(v)/(tm.turn*.5),s=Math.sign(v),h=tm.spd*.5,w=tm.turn*.5;
+      const m={forward:[s*h,0,0,d],back:[-s*h,0,0,d],backward:[-s*h,0,0,d],strafeRight:[0,s*h,0,d],strafeLeft:[0,-s*h,0,d],turnLeft:[0,0,s*w,a],turnRight:[0,0,-s*w,a]}[n];
+      if(m&&!isNaN(v))add(...m,line);return !!m}};
+}
+
+function parseJava(src,tm){
+  src=src.replace(/\/\*[\s\S]*?\*\/|\/\/.*$/gm,m=>m.replace(/[^\n]/g,' '));
+  const B=builder(tm),methods={},globals={};let budget=3000;
+  const close=(s,i)=>{let d=0;for(;i<s.length;i++){if(s[i]==='{')d++;if(s[i]==='}'&&!--d)return i}return s.length};
+  for(const m of src.matchAll(/\b(\w+)\s*\(([^()]*)\)\s*(?:throws[\w.,\s]+)?\{/g)){
+    if(/^(if|for|while|switch|catch)$/.test(m[1]))continue;
+    const i=m.index+m[0].length-1;
+    methods[m[1]]={params:m[2].split(',').map(p=>p.trim().split(/\s+/).pop()).filter(Boolean),from:i+1,to:close(src,i)}}
+  for(const m of src.matchAll(/(?:double|int|float|long)\s+(\w+)\s*=\s*([^;{}]+);/g)){const v=num(m[2],globals);if(!isNaN(v))globals[m[1]]=v}
+  const line=i=>src.slice(0,i).split('\n').length;
+  function exec(from,to,env,depth){
+    let start=from,par=0;
+    for(let i=from;i<to&&budget>0;i++){const c=src[i];
+      if(c==='(')par++;else if(c===')')par--;
+      else if(!par&&(c===';'||c==='{')){
+        const st=src.slice(start,i).trim(),ln=line(start+src.slice(start,i).search(/\S|$/));budget--;
+        if(c==='{'){const end=close(src,i),f=st.match(/^for\s*\(\s*(?:int\s+)?(\w+)\s*=\s*([^;]+);\s*\w+\s*(<=?)\s*([^;]+);/);
+          if(f){const hi=num(f[4],env)+(f[3]==='<='?1:0);for(let k=num(f[2],env);k<hi&&budget>0;k++)exec(i+1,end,{...env,[f[1]]:k},depth)}
+          else if(/^if\b.*opModeIsActive|^try$|^$/.test(st))exec(i+1,end,env,depth);
+          else if(!/^else/.test(st)){B.warn.push(`Line ${ln}: "${st.slice(0,50)}" is not simulated${/^if/.test(st)?' (first branch assumed)':''}`);if(/^if/.test(st))exec(i+1,end,env,depth)}
+          i=end}
+        else run(st,env,ln,depth);
+        start=i+1}}}
+  function run(st,env,ln,depth){
+    let m;
+    if(m=st.match(/^(?:(?:final\s+)?(?:double|int|float|long)\s+)?(\w+)\s*=\s*([^=]+)$/)){const v=num(m[2],env);if(!isNaN(v)){env[m[1]]=v;return}}
+    if(!(m=st.match(/^([\w.]+)\s*\(([\s\S]*)\)$/)))return;
+    const path=m[1].split('.'),name=path.pop(),args=m[2]?m[2].split(',').map(a=>num(a,env)):[];
+    if(name==='setPower')B.power(path.join('.'),args[0]);
+    else if(name==='sleep')B.wait(args[0]||0,ln);
+    else if(methods[name]&&depth<5){const e={...globals};methods[name].params.forEach((p,i)=>e[p]=args[i]);exec(methods[name].from,methods[name].to,e,depth+1)}
+    else if(!B.command(name,args[0],ln)&&!/^(waitForStart|addData|addLine|update|setDirection|setMode|setZeroPowerBehavior|get|idle|reset|shoot)$/.test(name))
+      B.warn.push(`Line ${ln}: ${name}() is not simulated`);
+  }
+  if(!methods.runOpMode)B.warn.push('No runOpMode() found');else exec(methods.runOpMode.from,methods.runOpMode.to,{...globals},0);
+  return B;
+}
+
+function parseBlocks(src,tm){
+  const B=builder(tm),end=src.indexOf('</xml>'),doc=new DOMParser().parseFromString(end<0?src:src.slice(0,end+6),'text/xml');
+  const env={},all=[...doc.getElementsByTagName('block')];let budget=3000,step=0;
+  const kid=(b,tag,name)=>[...b.children].find(c=>c.tagName===tag&&(!name||c.getAttribute('name')===name));
+  const field=(b,n)=>kid(b,'field',n)?.textContent;
+  const input=(b,tag,n)=>{const w=kid(b,tag,n);return w&&(kid(w,'block')||kid(w,'shadow'))};
+  function val(b){if(!b)return NaN;const t=b.getAttribute('type');
+    if(t==='math_number')return +field(b,'NUM');
+    if(t==='variables_get')return env[field(b,'VAR')];
+    if(t==='math_negate'||(t==='math_single'&&field(b,'OP')==='NEG'))return -val(input(b,'value'));
+    if(t==='math_arithmetic'){const x=val(input(b,'value','A')),y=val(input(b,'value','B'));return{ADD:x+y,MINUS:x-y,MULTIPLY:x*y,DIVIDE:x/y}[field(b,'OP')]}
+    return NaN}
+  function walk(b,depth){
+    for(;b&&budget-->0;){const t=b.getAttribute('type');step++;
+      const v=n=>val(input(b,'value',n)),body=n=>walk(input(b,'statement',n),depth);
+      if(b.getAttribute('disabled')==='true'){}
+      else if(/sleep/i.test(t))B.wait(val(input(b,'value'))||0,step);
+      else if(/dcMotor_setDualProperty/.test(t)&&field(b,'PROP')==='Power'){B.power(field(b,'IDENTIFIER1'),v('VALUE1'));B.power(field(b,'IDENTIFIER2'),v('VALUE2'))}
+      else if(/dcMotor_setProperty/.test(t)&&field(b,'PROP')==='Power')B.power(field(b,'IDENTIFIER'),v('VALUE'));
+      else if(/controls_repeat/.test(t)){const n=v('TIMES')||+field(b,'TIMES')||0;for(let i=0;i<n&&i<100;i++)body('DO')}
+      else if(t==='controls_if')body('DO0');
+      else if(t==='variables_set')env[field(b,'VAR')]=v('VALUE');
+      else if(/procedures_callnoreturn/.test(t)&&depth<5){const n=kid(b,'mutation')?.getAttribute('name'),d=all.find(x=>/procedures_def/.test(x.getAttribute('type'))&&field(x,'NAME')===n);if(d)walk(input(d,'statement','STACK'),depth+1)}
+      else if(!/waitForStart|telemetry|Direction|ZeroPower|Mode|comment/i.test(t))B.warn.push('Block "'+t+'" is not simulated');
+      const nx=kid(b,'next');b=nx&&kid(nx,'block')}}
+  const main=all.find(x=>/procedures_def/.test(x.getAttribute('type'))&&field(x,'NAME')==='runOpMode');
+  if(main)walk(input(main,'statement','STACK'),0);else B.warn.push('No runOpMode block found');
+  return B;
+}
+
+// field objects as rotated boxes: [x, y, heading, halfLength, halfWidth, name]
+const FIXED=[[-24.7,0,0,1,19.5,'HIVE frame (left side)'],[24.7,0,0,1,19.5,'HIVE frame (right side)'],
+  ...[[-24,69],[69,24],[24,-69],[-69,-24]].map(p=>[...p,0,3,3,'a FLOWER'])];
+const corners=([x,y,h,a,b])=>{const c=Math.cos(h*Math.PI/180),s=Math.sin(h*Math.PI/180);
+  return[[a,b],[a,-b],[-a,-b],[-a,b]].map(([i,j])=>[x+i*c-j*s,y+i*s+j*c])};
+function overlap(A,B){const p=corners(A),q=corners(B);
+  return[A[2],A[2]+90,B[2],B[2]+90].every(d=>{const c=Math.cos(d*Math.PI/180),s=Math.sin(d*Math.PI/180),
+    f=v=>v.map(([x,y])=>x*c+y*s),a=f(p),b=f(q);return Math.max(...a)>Math.min(...b)+.01&&Math.max(...b)>Math.min(...a)+.01})}
+const box=r=>[r.x,r.y,r.h,r.cad?.hl||9,r.cad?.hw||9];
+const wall=r=>corners(box(r)).some(([x,y])=>Math.abs(x)>72.05||Math.abs(y)>72.05);
+
+function simulate(progs,delay=[0,0]){
+  const R=teams.map(t=>({x:t.x,y:t.y,h:t.h,cad:t.cad,i:0,left:0,wait:0})),frames=[],events=[],seen={};
+  delay.forEach((d,i)=>{if(R[i])R[i].wait=d});
+  const dt=.02;
+  for(let n=0;n<=1500;n++){const time=n*dt;frames.push(R.map(r=>[r.x,r.y,r.h]));if(n===1500)break;
+    R.forEach((r,k)=>{if(r.wait>0){r.wait-=dt;return}
+      const g=progs[k].segs[r.i];if(!g)return;r.left+=dt;
+      const c=Math.cos(r.h*Math.PI/180),s=Math.sin(r.h*Math.PI/180),old={x:r.x,y:r.y,h:r.h};
+      r.x+=(g.f*c+g.s*s)*dt;r.y+=(g.f*s-g.s*c)*dt;r.h+=g.t*dt;
+      let hit=R[1-k]&&overlap(box(r),box(R[1-k]))?'the other robot':wall(r)?'the field wall':FIXED.find(f=>overlap(box(r),f))?.[5];
+      if(hit){Object.assign(r,old);const key=k+hit+g.line;
+        if(!seen[key]){seen[key]=1;events.push({k,hit,time,line:g.line,x:r.x,y:r.y,other:progs[1-k]?.segs[R[1-k].i]?.line})}}
+      if(r.left>=g.dur-1e-6){r.i++;r.left=0}})}
+  return{frames,events,end:R};
+}
+
+
+const fresh=i=>({name:'',numb:'',logo:'',code:null,cad:null,x:-40,y:i?-63:63,h:i?90:270,spd:40,turn:180});
+let S={side:-1,basic:null,teams:[fresh(0),fresh(1)]},teams=[],me=0,host=true,conn,peer,pass,report_='';
+let frames,playing=false,crash,active=[];
+const esc=s=>String(s).replace(/[&<>"]/g,c=>'&#'+c.charCodeAt(0)+';');
+const label=i=>S.teams[i].name||'Team '+(i+1),color=i=>i?'#f08c28':S.side<0?'#d9363e':'#2563c9';
+const zone=()=>S.side<0?[-72,-60,24,48]:[60,72,-48,-24];
+const zbox=z=>[(z[0]+z[1])/2,(z[2]+z[3])/2,0,(z[1]-z[0])/2,(z[3]-z[2])/2];
+const send=m=>{if(conn&&conn.open)conn.send(m)};
+function changed(){frames=null;$('result').hidden=true;send(host?{state:S}:{team:S.teams[1]});show()}
+function problem(i){const r=S.teams[i],o=S.teams[1-i];
+  if(wall(r))return 'Part of the robot is outside the wall.';
+  if(!corners(box(r)).some(([x,y])=>Math.abs(x)>71.9||Math.abs(y)>71.9))return 'The robot must touch a wall.';
+  if(corners(box(r)).some(([x])=>x*S.side<0))return 'Start fully on your alliance half.';
+  const f=FIXED.find(f=>overlap(box(r),f));if(f)return 'A robot cannot start on '+f[5]+'.';
+  if([[-72,-60,24,48],[60,72,-48,-24]].some(z=>overlap(box(r),zbox(z))))return 'A robot cannot start in a parking zone.';
+  return (o.code||o.name)&&overlap(box(r),box(o))?'Overlaps your partner.':''}
+function show(){const t=S.teams[me],o=S.teams[1-me];
+  $('mine').textContent='Your robot: '+label(me);$('otherName').textContent=label(1-me);
+  for(const f of ['name','numb','spd','turn'])if(document.activeElement!==$(f))$(f).value=t[f];
+  $('checks').innerHTML=[['Name',o.name],['Number',o.numb],['CAD',o.cad],['Code uploaded',o.code]].map(([n,v])=>(v?'✅ ':'❌ ')+n).join('<br>');
+  $('msg').textContent=problem(me)||(t.code?'Ready: '+t.code.file:'Click the field to place your robot.');
+  $('swap').hidden=!host||!!conn;$('hostBox').hidden=!host;$('side').value=S.side;
+  $('red').classList.toggle('on',S.side<0);$('blue').classList.toggle('on',S.side>0);
+  $('title').textContent=[0,1].map(i=>S.teams[i].numb||label(i)).join(' + ');draw()}
+const g=$('c').getContext('2d'),K=640/144;
+function poly(b,fill){g.beginPath();corners(b).forEach(([x,y],i)=>g[i?'lineTo':'moveTo']((x+72)*K,(72-y)*K));g.closePath();g.fillStyle=fill;g.fill()}
+function robot(i,x,y,h){const t=S.teams[i],b=box({x,y,h,cad:t.cad});poly(b,color(i));
+  poly([x+(b[3]-1.5)*Math.cos(h*Math.PI/180),y+(b[3]-1.5)*Math.sin(h*Math.PI/180),h,1.5,b[4]-2],'#fff');
+  g.font='bold 17px system-ui';g.textAlign='center';g.textBaseline='middle';g.fillStyle='#fff';g.fillText(t.numb||'T'+(i+1),(x+72)*K,(72-y)*K)}
+function draw(){const n=+$('t').value;g.fillStyle='#6d7480';g.fillRect(0,0,640,640);
+  for(let i=1;i<6;i++){g.fillStyle='#f08c28';g.fillRect(i*24*K-1,0,2,640);g.fillStyle='#f5c518';g.fillRect(0,i*24*K-1,640,2)}
+  poly(zbox([-72,-60,24,48]),'#d9363e88');poly(zbox([60,72,-48,-24]),'#2563c988');
+  for(const [x,y] of [[-12,22],[-12,-22],[12,22],[12,-22]])poly([x,y,0,10,8],x<0?'#d9363e66':'#2563c966');
+  FIXED.forEach(f=>poly(f,'#222b'));
+  g.fillStyle='#fff';g.font='bold 14px system-ui';g.textAlign='left';g.textBaseline='alphabetic';
+  [...'VWXYZ'].forEach((c,i)=>g.fillText(c,(i+1)*24*K+4,634));for(let i=1;i<6;i++)g.fillText(i,4,640-i*24*K-5);g.fillText('Audience',290,620);
+  if(frames)frames[n].forEach((p,k)=>robot(active[k],...p));
+  else[0,1].forEach(i=>{const t=S.teams[i];if(i===me||t.code||t.name)robot(i,t.x,t.y,t.h)});
+  $('clock').textContent=(n*.02).toFixed(1)+' / 30 s'}
+const tile=(x,y)=>{const i=v=>Math.max(0,Math.min(5,Math.floor((v+72)/24)));return 'column '+['before V','V–W','W–X','X–Y','Y–Z','after Z'][i(x)]+', row '+['below 1','1–2','2–3','3–4','4–5','above 5'][i(y)]};
+function run(){active=[0,1].filter(i=>S.teams[i].code);
+  if(!active.length)return alert('Upload a code or choose No code first.');
+  const bad=active.find(problem);if(bad!==undefined)return alert(label(bad)+': '+problem(bad));
+  teams=active.map(i=>S.teams[i]);
+  const progs=teams.map(t=>{const blk=/\.blk$/i.test(t.code.file),p=(blk?parseBlocks:parseJava)(t.code.text,t);p.blocks=blk;return p});
+  const R=simulate(progs);frames=R.frames;const z=zbox(zone()),lines=[];
+  const stats=teams.map((t,k)=>{const r=R.end[k],p=progs[k],ev=R.events.filter(e=>e.k===k);
+    const leave=!corners(box(r)).some(([x,y])=>Math.abs(x)>71.9||Math.abs(y)>71.9),park=overlap(box(r),z);
+    let dist=0;for(let n=1;n<frames.length;n++)dist+=Math.hypot(frames[n][k][0]-frames[n-1][k][0],frames[n][k][1]-frames[n-1][k][1]);
+    const who=label(active[k]);
+    ev.slice(0,4).forEach(e=>lines.push(`${who}: at ${e.time.toFixed(1)} s, ${p.blocks?'block':'line'} ${e.line} hits ${e.hit} (${tile(e.x,e.y)}). Shorten that move or turn earlier.`));
+    if(!park){const dx=z[0]-r.x,dy=z[1]-r.y,c=Math.cos(r.h*Math.PI/180),s=Math.sin(r.h*Math.PI/180),f=dx*c+dy*s,q=dx*s-dy*c;lines.push(`${who}: not parked. Zone is ${Math.abs(f).toFixed(0)} in ${f>0?'forward':'back'} and ${Math.abs(q).toFixed(0)} in ${q>0?'right':'left'} from where it ends.`)}
+    [...new Set(p.warn)].slice(0,4).forEach(w=>lines.push(who+': '+w));
+    return{leave,park,pts:(leave?3:0)+(park?5:0),hits:ev.length,moves:r.i+'/'+p.segs.length,dist:Math.round(dist)}});
+  crash=R.events.find(e=>e.hit==='the other robot');
+  if(crash){let tip='Waiting alone does not fix it, so change a path.';
+    search:for(let d=.5;d<=10;d+=.5)for(const k of [1,0]){const T=simulate(progs,k?[0,d]:[d,0]);
+      if(!T.events.some(e=>e.hit==='the other robot')){tip=`${label(active[k])} can add sleep(${d*1000}) after waitForStart(). Check parking again.`;break search}}
+    crash.msg=`Robots collide at ${crash.time.toFixed(1)} s, ${tile(crash.x,crash.y)}.\n${tip}\n\nTalk with your partner team: who goes first, which path, and where each parks.`;lines.unshift(crash.msg)}
+  report_=lines.join('\n')||'Clean run. No problems found.';
+  const row=(n,f)=>`<tr>${stats.map((s,k)=>'<td>'+f(s)+'</td>').join(`<td><b>${n}</b></td>`)}${stats.length<2?`<td><b>${n}</b></td>`:''}</tr>`;
+  $('result').hidden=false;$('result').innerHTML=`<div class="score" style="background:${color(0)}">${stats.reduce((a,s)=>a+s.pts,0)}<div style="font-size:14px">${S.side<0?'Red':'Blue'} Alliance auto points</div></div><table>
+  <tr>${active.map(i=>`<td id="who${i}"><b>${esc(S.teams[i].numb)} ${esc(label(i))}</b></td>`).join('<td></td>')}${active.length<2?'<td></td>':''}</tr>
+  ${row('LEAVE',s=>s.leave?3:0)}${row('PARK',s=>s.park?5:0)}${row('INDIVIDUAL',s=>s.pts)}${row('COLLISIONS',s=>s.hits)}${row('MOVES DONE',s=>s.moves)}${row('DISTANCE (in)',s=>s.dist)}</table><p style="white-space:pre-line">${esc(report_)}</p>`;
+  active.forEach(i=>{const u=S.teams[i].logo;if(u.startsWith('data:image/')){const m=new Image();m.src=u;$('who'+i).prepend(m)}});
+  $('t').value=0;playing=true;$('play').textContent='⏸';draw()}
+let file;
+function download(name,text){const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([text],{type:'text/plain'}));a.download=name;document.body.appendChild(a);a.click();a.remove()}
+function popup(text,f){file=f;$('dtext').textContent=text;$('dl').hidden=!f;$('dlg').showModal()}
+$('dok').onclick=()=>{$('dlg').close();if(frames&&crash?.shown){playing=true;$('play').textContent='⏸'}};$('dl').onclick=()=>download(file.file,file.text);
+const set=(k,v)=>{S.teams[me][k]=v;changed()};
+for(const f of ['name','numb','spd','turn'])$(f).onchange=e=>set(f,f==='numb'?e.target.value.replace(/\D/g,''):f==='name'?e.target.value:+e.target.value||1);
+$('file').onchange=async e=>{const f=e.target.files[0];if(f)set('code',{file:f.name,text:await f.text()})};
+$('base').onchange=async e=>{const f=e.target.files[0];if(f){S.basic={file:f.name,text:await f.text()};changed()}};
+$('nocode').onclick=()=>{const t=S.teams[me],move=me?'forward(79); turnLeft(90);':'forward(24); turnRight(90);';
+  const code=S.basic||{file:'basic.java',text:`public void runOpMode(){ ${me?'forward(79); turnLeft(90);':'forward(24); turnRight(90);'} forward(20); }`};
+  set('code',code);popup('The basic autonomous is loaded for your robot. Download a copy to keep.',code)};
+$('logo').onchange=e=>{const f=e.target.files[0];if(!f)return;const m=new Image();m.onload=()=>{const c=document.createElement('canvas');c.width=c.height=64;c.getContext('2d').drawImage(m,0,0,64,64);set('logo',c.toDataURL())};m.src=URL.createObjectURL(f)};
+$('cad').onchange=async e=>{const f=e.target.files[0];if(!f)return;$('msg').textContent='Reading CAD, please wait…';
+  try{const base='https://cdn.jsdelivr.net/npm/occt-import-js@0.0.23/dist/';
+    if(!window.occtimportjs)await new Promise((ok,no)=>{const s=document.createElement('script');s.src=base+'occt-import-js.js';s.onload=ok;s.onerror=no;document.head.appendChild(s)});
+    const oc=await occtimportjs({locateFile:n=>base+n}),r=oc.ReadStepFile(new Uint8Array(await f.arrayBuffer()),{linearUnit:'inch'});
+    const lo=[1e9,1e9],hi=[-1e9,-1e9];for(const m of r.meshes){const p=m.attributes.position.array;for(let i=0;i<p.length;i+=3)for(const a of [0,1]){lo[a]=Math.min(lo[a],p[i+a]);hi[a]=Math.max(hi[a],p[i+a])}}
+    const half=a=>Math.max(3,Math.min(9,(hi[a]-lo[a])/2));if(!r.meshes.length)throw 0;set('cad',{hl:half(1),hw:half(0),file:f.name})
+  }catch(x){$('msg').textContent='Could not read that STEP file. The 18 in default is used.'}};
+$('c').onclick=e=>{if(playing)return;const b=$('c').getBoundingClientRect(),t=S.teams[me],hl=t.cad?.hl||9;
+  const x=Math.round((e.clientX-b.left)/b.width*144-72),y=Math.round(72-(e.clientY-b.top)/b.height*144),e_=72-hl;
+  const n=[[x+72,-e_,y,0],[72-x,e_,y,180],[72-y,x,e_,270],[y+72,x,-e_,90]].sort((p,q)=>p[0]-q[0])[0];
+  Object.assign(t,{x:Math.max(-e_,Math.min(e_,n[1])),y:Math.max(-e_,Math.min(e_,n[2])),h:n[3]});changed()};
+$('rot').onclick=()=>set('h',(S.teams[me].h+90)%360);
+$('side').onchange=e=>{if(+e.target.value!==S.side){S.side=+e.target.value;S.teams.forEach(t=>{t.x=-t.x;t.y=-t.y;t.h=(t.h+180)%360});changed()}};
+$('swap').onclick=()=>{me=1-me;frames=null;show()};
+$('run').onclick=()=>{run();send({run:1})};
+$('play').onclick=()=>{playing=!playing;if(playing&&+$('t').value>=1500)$('t').value=0;$('play').textContent=playing?'⏸':'▶'};
+$('t').oninput=()=>{playing=false;$('play').textContent='▶';draw()};
+$('full').onclick=()=>$('c').requestFullscreen?.();
+$('save').onclick=()=>report_?download('auto-report.txt',report_):alert('Run a simulation first.');
+setInterval(()=>{if(!playing||!frames)return;const n=+$('t').value,at=crash&&!crash.shown?Math.ceil(crash.time*50):1e9,next=Math.max(n,Math.min(1500,n+2,at));
+  $('t').value=next;draw();if(next>=at){crash.shown=true;playing=false;popup(crash.msg)}},40);
+// rooms: browser-to-browser link, the room creator holds the shared state
+const rand=d=>String(10**(d-1)+crypto.getRandomValues(new Uint32Array(1))[0]%(9*10**(d-1)));
+const net=s=>$('net').textContent=s;
+function enter(){$('lobby').hidden=true;$('app').hidden=false;show()}
+function receive(m){if(m.state){S=m.state;frames=null;$('result').hidden=true;show()}
+  if(m.team&&host){S.teams[1]={...m.team,numb:String(m.team.numb).replace(/\D/g,'')};changed()}
+  if(m.run)run();if(m.no){net(m.no);$('app').hidden=true;$('lobby').hidden=false}}
+$('create').onclick=()=>{const id=rand(8);pass=rand(4);$('room').textContent=`Room ID: ${id}   Password: ${pass}`;enter();
+  if(!window.Peer)return net('Sharing is offline. Both teams can use this computer.');
+  net('Connecting…');peer=new Peer('ftcauto-'+id);peer.on('open',()=>net('Share the ID and password with your partner team.'));
+  peer.on('error',()=>net('Sharing failed. Reload to try again, or use one computer.'));
+  peer.on('connection',c=>{let ok=false;c.on('data',m=>{if(ok)return receive(m);
+    if(m.join===pass&&!conn){ok=true;conn=c;me=0;net('Partner team joined.');changed()}else c.send({no:conn?'That room is full.':'Wrong password.'})});
+    c.on('close',()=>{if(conn===c){conn=null;net('Partner team left.');show()}})})};
+$('join').onclick=()=>{if(!window.Peer)return net('Sharing is offline. Check your internet.');
+  const id=$('jid').value.trim(),pw=$('jpw').value.trim();if(!id||!pw)return net('Enter the room ID and password.');
+  host=false;me=1;net('Joining…');peer?.destroy();peer=new Peer();
+  peer.on('error',()=>net('Room not found. Check the ID.'));
+  peer.on('open',()=>{conn=peer.connect('ftcauto-'+id,{reliable:true});conn.on('open',()=>conn.send({join:pw}));
+    conn.on('data',m=>{if(m.state){$('room').textContent='Joined room '+id;net('Connected.');if($('app').hidden){S=m.state;enter()}}receive(m)});
+    conn.on('close',()=>net('The room closed.'))})};
+</script></body></html>
